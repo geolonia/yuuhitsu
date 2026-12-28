@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-28
+
+### Security
+- Updated dependencies to fix known vulnerabilities. `@google/genai` 0.7 → 1.x.
+
+### Fixed (Gemini)
+- `systemInstruction`, `temperature` and `maxOutputTokens` no longer overwrite each other.
+
 ### Fixed
 - **[fix] `translations field is missing or not an array` no longer fails the whole file**
   - `translateBatch` (structured path) now retries only the affected batch, up to 2 times, when the provider throws `StructuredOutputError` (no `tool_use` block, or a tool input without a usable `translations` array). Before, one malformed batch failed the file, so a file with many batches rarely got through.
