@@ -23,28 +23,38 @@ function safeDebugPayload(value: unknown): string {
     : raw;
 }
 
-const SHAPE_PREVIEW_CHARS = 40;
-const SHAPE_MAX_KEYS = 8;
+/** Key names of the tool schema: the only keys a shape description may name. */
+const SHAPE_KNOWN_KEYS = new Set(["translations", "segments", "id", "text"]);
+
+/** Class of a string by its first non-whitespace character; never the text. */
+function stringClass(value: string): string {
+  const first = value.trimStart()[0];
+  if (first === "[") return ", looks like a JSON array";
+  if (first === "{") return ", looks like a JSON object";
+  return "";
+}
 
 /**
- * Describe the shape of a value (keys, types, sizes) without its content, so
- * the description is safe to put in an error message. A string gets a short
- * preview of its start: it tells "JSON-encoded array" apart from prose.
+ * Describe the shape of a value (types and sizes) with none of its content,
+ * so the description is safe to put in an error message or a log. Strings are
+ * reported by length and a first-character class only. Model output can put
+ * document text in a key, so only the schema's key names are named: other
+ * keys are counted.
  */
 export function describeShape(value: unknown, depth = 0): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return `array(len=${value.length})`;
   if (typeof value === "string") {
-    const preview = JSON.stringify(value.slice(0, SHAPE_PREVIEW_CHARS));
-    return `string(len=${value.length}, starts=${preview})`;
+    return `string(len=${value.length}${stringClass(value)})`;
   }
   if (typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>);
     if (depth > 0) return `object(keys=${entries.length})`;
     const shown = entries
-      .slice(0, SHAPE_MAX_KEYS)
+      .filter(([key]) => SHAPE_KNOWN_KEYS.has(key))
       .map(([key, v]) => `${key}: ${describeShape(v, depth + 1)}`);
-    if (entries.length > SHAPE_MAX_KEYS) shown.push("...");
+    const others = entries.length - shown.length;
+    if (others > 0) shown.push(`other_keys: ${others}`);
     return `{${shown.join(", ")}}`;
   }
   return typeof value;
@@ -99,6 +109,26 @@ export function normalizeTranslations(
       translations: nested as TranslationList,
       recoveredFrom: "a JSON-encoded string of an object",
     };
+  }
+  return null;
+}
+
+/**
+ * Find the first entry that is not `{id: integer, text: string}`.
+ * Returns its index and shape (types only), or null when all entries are valid.
+ */
+export function findInvalidEntry(
+  translations: unknown[]
+): { index: number; shape: string } | null {
+  for (let index = 0; index < translations.length; index++) {
+    const entry = translations[index];
+    const candidate =
+      typeof entry === "object" && entry !== null && !Array.isArray(entry)
+        ? (entry as { id?: unknown; text?: unknown })
+        : null;
+    if (!candidate || !Number.isInteger(candidate.id) || typeof candidate.text !== "string") {
+      return { index, shape: describeShape(entry) };
+    }
   }
   return null;
 }
@@ -264,6 +294,20 @@ export class ClaudeProvider implements AIProvider {
       throw new StructuredOutputError(
         `[yuuhitsu] ClaudeProvider.translateStructured: translations field is missing or not an array` +
           ` ${formatDiagnostics(diagnostics)}`,
+        diagnostics
+      );
+    }
+    const invalid = findInvalidEntry(normalized.translations);
+    if (invalid) {
+      if (DEBUG_RAW_STRUCTURED_LOG) {
+        console.error(
+          `[yuuhitsu] ClaudeProvider.translateStructured: invalid translations entry.` +
+            ` raw tool_use input: ${safeDebugPayload(toolUseBlock.input)}`
+        );
+      }
+      throw new StructuredOutputError(
+        `[yuuhitsu] ClaudeProvider.translateStructured: translations entry ${invalid.index} is not` +
+          ` {id: integer, text: string} (got ${invalid.shape}) ${formatDiagnostics(diagnostics)}`,
         diagnostics
       );
     }

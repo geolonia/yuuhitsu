@@ -255,11 +255,92 @@ describe("Claude translateStructured — malformed tool input (mocked Anthropic 
 
     expect(error).toBeInstanceOf(StructuredOutputError);
     expect(error.message).toContain("stop_reason: tool_use");
-    expect(error.message).toContain("segments: array(len=1)");
-    expect(error.message).toContain("note: string(len=500, starts=");
-    expect(error.message).toContain("count: number");
+    expect(error.message).toContain("tool_input: {segments: array(len=1), other_keys: 2}");
     expect(error.message).not.toContain("cut off at max_tokens");
-    expect(error.message).not.toContain(longText);
+    expect(error.message).not.toContain("xxx");
+    expect(error.message).not.toContain("note");
+  });
+
+  it("should put no document content in the error: no string preview, no unknown key names", async () => {
+    const secret = "CONFIDENTIAL quarterly figures";
+    const provider = await providerReturning(
+      toolUse({
+        translations: secret,
+        [secret]: 1,
+        "Internal heading": { [secret]: secret },
+      })
+    );
+
+    const error = (await provider
+      .translateStructured(request)
+      .catch((e: unknown) => e)) as StructuredOutputError;
+
+    expect(error).toBeInstanceOf(StructuredOutputError);
+    expect(error.diagnostics.toolInputShape).toBe(
+      `{translations: string(len=${secret.length}), other_keys: 2}`
+    );
+    for (const leaked of ["CONFIDENTIAL", "quarterly", "Internal", "heading"]) {
+      expect(error.message).not.toContain(leaked);
+    }
+  });
+
+  it("should class a string by its first character only", async () => {
+    const { describeShape } = await import("../../../src/provider/claude.js");
+
+    expect(describeShape('  [{"id":0,"text":"secret"')).toBe("string(len=26, looks like a JSON array)");
+    expect(describeShape('{"translations":"secret"')).toBe("string(len=24, looks like a JSON object)");
+    expect(describeShape("secret prose")).toBe("string(len=12)");
+    expect(describeShape({ id: "secret", text: 5, secret: true })).toBe(
+      "{id: string(len=6), text: number, other_keys: 1}"
+    );
+  });
+
+  it("should throw StructuredOutputError when an entry has a string id", async () => {
+    const provider = await providerReturning(
+      toolUse({
+        translations: [
+          { id: 0, text: "こんにちは" },
+          { id: "1", text: "世界！" },
+        ],
+      })
+    );
+
+    const error = (await provider
+      .translateStructured(request)
+      .catch((e: unknown) => e)) as StructuredOutputError;
+
+    expect(error).toBeInstanceOf(StructuredOutputError);
+    expect(error.message).toContain(
+      "translations entry 1 is not {id: integer, text: string} (got {id: string(len=1), text: string(len=3)})"
+    );
+    expect(error.message).not.toContain("世界");
+    expect(error.diagnostics.inputTokens).toBe(10);
+    expect(error.diagnostics.outputTokens).toBe(5);
+  });
+
+  it.each([
+    ["a non-string text", [{ id: 0, text: 42 }]],
+    ["a missing text", [{ id: 0 }]],
+    ["a non-integer id", [{ id: 0.5, text: "a" }]],
+    ["an entry that is not an object", ["こんにちは"]],
+    ["a null entry", [null]],
+  ])("should throw StructuredOutputError for %s", async (_name, translations) => {
+    const provider = await providerReturning(toolUse({ translations }));
+
+    await expect(provider.translateStructured(request)).rejects.toBeInstanceOf(
+      StructuredOutputError
+    );
+  });
+
+  it("should validate entries recovered from a JSON-encoded string too", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const provider = await providerReturning(
+      toolUse({ translations: JSON.stringify([{ id: "0", text: "こんにちは" }]) })
+    );
+
+    await expect(provider.translateStructured(request)).rejects.toBeInstanceOf(
+      StructuredOutputError
+    );
   });
 
   it("should throw StructuredOutputError with diagnostics when there is no tool_use block", async () => {
@@ -331,7 +412,8 @@ describe("Claude translateStructured — malformed tool input (mocked Anthropic 
       .catch((e: unknown) => e)) as StructuredOutputError;
 
     expect(error).toBeInstanceOf(StructuredOutputError);
-    expect(error.message).toContain("translations: string(len=20");
+    expect(error.message).toContain("tool_input: {translations: string(len=20, looks like a JSON array)}");
+    expect(error.message).not.toContain("こん");
     expect(error.message).toContain("stop_reason: max_tokens");
   });
 

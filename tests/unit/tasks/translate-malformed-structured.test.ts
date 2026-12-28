@@ -20,11 +20,11 @@ function createStructuredMockProvider(
   };
 }
 
-function malformedError(): StructuredOutputError {
+function malformedError(stopReason = "tool_use"): StructuredOutputError {
   return new StructuredOutputError(
-    "[yuuhitsu] ClaudeProvider.translateStructured: translations field is missing or not an array (stop_reason: tool_use)",
+    `[yuuhitsu] ClaudeProvider.translateStructured: translations field is missing or not an array (stop_reason: ${stopReason})`,
     {
-      stopReason: "tool_use",
+      stopReason,
       maxTokens: 16384,
       inputTokens: 100,
       outputTokens: 50,
@@ -99,6 +99,47 @@ describe("translateBatch — retry on malformed structured output", () => {
     expect(error).toBeInstanceOf(StructuredOutputError);
     expect((error as Error).message).toContain("translations field is missing or not an array");
     expect((error as Error).message).toContain("stop_reason: tool_use");
+  });
+
+  it("should not retry when the output was cut off at max_tokens", async () => {
+    let calls = 0;
+    const provider = createStructuredMockProvider(async () => {
+      calls++;
+      throw malformedError("max_tokens");
+    });
+
+    const error = await translateFile({
+      provider,
+      inputPath,
+      outputPath,
+      targetLang: "ja",
+    }).catch((e: unknown) => e);
+
+    expect(calls).toBe(1);
+    expect(error).toBeInstanceOf(StructuredOutputError);
+    expect((error as Error).message).toContain("stop_reason: max_tokens");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("should count the tokens of failed malformed attempts in the usage", async () => {
+    let calls = 0;
+    const provider = createStructuredMockProvider(async (req) => {
+      calls++;
+      if (calls <= 2) throw malformedError(); // 100 in / 50 out each
+      return {
+        translations: req.segments.map((s) => ({ id: s.id, text: "翻訳" })),
+        usage: USAGE,
+      };
+    });
+
+    const result = await translateFile({ provider, inputPath, outputPath, targetLang: "ja" });
+
+    expect(calls).toBe(3);
+    expect(result.usage).toEqual({
+      promptTokens: 100 + 100 + 50,
+      completionTokens: 50 + 50 + 100,
+      totalTokens: 150 + 150 + 150,
+    });
   });
 
   it("should not retry errors that are not malformed structured output", async () => {

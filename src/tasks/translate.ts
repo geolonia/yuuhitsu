@@ -536,18 +536,26 @@ async function translateBatch(
       try {
         result = await provider.translateStructured({ segments, systemPrompt });
       } catch (err) {
-        // Malformed tool output varies between identical requests: retry this
-        // batch only, instead of failing the whole file.
-        if (err instanceof StructuredOutputError && malformedRetries < MAX_STRUCTURED_MALFORMED_RETRIES) {
-          malformedRetries++;
-          attempt--; // does not count against the unexpected-ID retry budget
-          console.warn(
-            `[yuuhitsu] translateBatch: malformed structured output, retrying` +
-              ` (attempt ${malformedRetries}/${MAX_STRUCTURED_MALFORMED_RETRIES}): ${err.message}`
-          );
-          continue;
+        if (!(err instanceof StructuredOutputError)) throw err;
+        // The failed attempt was billed: count its tokens.
+        const { inputTokens, outputTokens, stopReason } = err.diagnostics;
+        accumulatedUsage.promptTokens += inputTokens;
+        accumulatedUsage.completionTokens += outputTokens;
+        accumulatedUsage.totalTokens += inputTokens + outputTokens;
+        // Output cut off at max_tokens is the same on an identical request
+        // (temperature 0, same max_tokens): retrying only spends tokens.
+        if (stopReason === "max_tokens" || malformedRetries >= MAX_STRUCTURED_MALFORMED_RETRIES) {
+          throw err;
         }
-        throw err;
+        // Other malformed tool output varies between identical requests:
+        // retry this batch only, instead of failing the whole file.
+        malformedRetries++;
+        attempt--; // does not count against the unexpected-ID retry budget
+        console.warn(
+          `[yuuhitsu] translateBatch: malformed structured output, retrying` +
+            ` (attempt ${malformedRetries}/${MAX_STRUCTURED_MALFORMED_RETRIES}): ${err.message}`
+        );
+        continue;
       }
       assertValidTranslations(result.translations);
       accumulatedUsage.promptTokens += result.usage.promptTokens;
