@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-28
+
+### Fixed
+- **[fix] A batch whose structured output stays malformed no longer fails the file**
+  - 0.3.3 retried the identical request. At `temperature: 0` the identical request returns the identical malformed tool input (seen in CI: `translations` as a string that looks like a JSON array but does not parse), so the retries never helped.
+  - `translateBatch` (structured path) now splits the batch in halves when the provider throws `StructuredOutputError`, and translates each half on its own, down to a single segment. Each request differs from the failed one, and the identical request is never sent again.
+  - A single segment that still fails is translated as plain text with `chat()` (no tool call, no JSON to parse). If that answer is empty or cut off at `max_tokens`, the file fails with an error: the segment is never left untranslated silently.
+  - IDs stay those of the original batch. Each half has its own unexpected-ID retries, and the correction prompt lists only that half's IDs.
+  - Tokens of every request (failed, split and plain-text ones) are counted in the reported usage.
+  - A batch cut off at `max_tokens` is still not split or retried.
+  - Warnings and errors of this path hold no document content: segment IDs, counts and character counts only.
+
+### Changed
+- The malformed-output retry of 0.3.3 (same request, up to 2 times) is removed in favour of the split above.
+
 ## [0.3.3] - 2026-12-28
 
 ### Security
