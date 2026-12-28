@@ -1,5 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
 import type {
+  GenerateContentConfig,
+  GenerateContentParameters,
+} from "@google/genai";
+import type {
   AIProvider,
   ChatRequest,
   ChatResponse,
@@ -22,29 +26,42 @@ export class GeminiProvider implements AIProvider {
     this.model = model;
   }
 
-  async chat(request: ChatRequest): Promise<ChatResponse> {
+  /**
+   * Build the generateContent parameters shared by chat and chatStream.
+   * All generation options go into a single `config` object: spreading
+   * several `{ config: ... }` objects would keep only the last one.
+   */
+  private buildParams(request: ChatRequest): GenerateContentParameters {
     const systemMessage = request.messages.find((m) => m.role === "system");
     const userMessages = request.messages.filter((m) => m.role !== "system");
 
-    // Build contents for Gemini
     const contents = userMessages.map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
       parts: [{ text: m.content }],
     }));
 
-    const response = await this.client.models.generateContent({
+    const config: GenerateContentConfig = {};
+    if (systemMessage) {
+      config.systemInstruction = systemMessage.content;
+    }
+    if (request.temperature !== undefined) {
+      config.temperature = request.temperature;
+    }
+    if (request.maxTokens) {
+      config.maxOutputTokens = request.maxTokens;
+    }
+
+    return {
       model: request.model || this.model,
       contents,
-      ...(systemMessage
-        ? { config: { systemInstruction: systemMessage.content } }
-        : {}),
-      ...(request.temperature !== undefined
-        ? { config: { temperature: request.temperature } }
-        : {}),
-      ...(request.maxTokens
-        ? { config: { maxOutputTokens: request.maxTokens } }
-        : {}),
-    });
+      ...(Object.keys(config).length > 0 ? { config } : {}),
+    };
+  }
+
+  async chat(request: ChatRequest): Promise<ChatResponse> {
+    const response = await this.client.models.generateContent(
+      this.buildParams(request)
+    );
 
     const text = response.text ?? "";
     const usage = response.usageMetadata;
@@ -62,27 +79,9 @@ export class GeminiProvider implements AIProvider {
   }
 
   async *chatStream(request: ChatRequest): AsyncIterable<StreamChunk> {
-    const systemMessage = request.messages.find((m) => m.role === "system");
-    const userMessages = request.messages.filter((m) => m.role !== "system");
-
-    const contents = userMessages.map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
-
-    const response = await this.client.models.generateContentStream({
-      model: request.model || this.model,
-      contents,
-      ...(systemMessage
-        ? { config: { systemInstruction: systemMessage.content } }
-        : {}),
-      ...(request.temperature !== undefined
-        ? { config: { temperature: request.temperature } }
-        : {}),
-      ...(request.maxTokens
-        ? { config: { maxOutputTokens: request.maxTokens } }
-        : {}),
-    });
+    const response = await this.client.models.generateContentStream(
+      this.buildParams(request)
+    );
 
     for await (const chunk of response) {
       const text = chunk.text ?? "";
