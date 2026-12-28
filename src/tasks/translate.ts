@@ -4,7 +4,8 @@ import { remark } from "remark";
 import remarkGfm from "remark-gfm";
 import { visit, SKIP } from "unist-util-visit";
 import type { Root, Paragraph, Heading, PhrasingContent } from "mdast";
-import type { AIProvider, ChatMessage } from "../provider/interface.js";
+import { StructuredOutputError } from "../provider/interface.js";
+import type { AIProvider, ChatMessage, StructuredTranslateResponse } from "../provider/interface.js";
 import type { GlossaryConfig } from "./glossary.js";
 import { buildGlossaryPrompt } from "./glossary.js";
 
@@ -494,6 +495,9 @@ function assertValidTranslations(value: unknown): asserts value is Segment[] {
 /** Maximum retry attempts for structured output on unexpected IDs. */
 const MAX_STRUCTURED_ID_RETRIES = 3;
 
+/** Maximum retry attempts for a batch whose structured output is malformed. */
+const MAX_STRUCTURED_MALFORMED_RETRIES = 2;
+
 async function translateBatch(
   provider: AIProvider,
   blocks: BlockNodeRef[],
@@ -522,11 +526,29 @@ async function translateBatch(
     let currentSuffix = systemPromptSuffix;
     const accumulatedUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
+    let malformedRetries = 0;
+
     for (let attempt = 0; attempt <= MAX_STRUCTURED_ID_RETRIES; attempt++) {
       const systemPrompt = buildStructuredSystemPrompt(
         targetLang, templateContent, glossaryConfig, currentSuffix
       );
-      const result = await provider.translateStructured({ segments, systemPrompt });
+      let result: StructuredTranslateResponse;
+      try {
+        result = await provider.translateStructured({ segments, systemPrompt });
+      } catch (err) {
+        // Malformed tool output varies between identical requests: retry this
+        // batch only, instead of failing the whole file.
+        if (err instanceof StructuredOutputError && malformedRetries < MAX_STRUCTURED_MALFORMED_RETRIES) {
+          malformedRetries++;
+          attempt--; // does not count against the unexpected-ID retry budget
+          console.warn(
+            `[yuuhitsu] translateBatch: malformed structured output, retrying` +
+              ` (attempt ${malformedRetries}/${MAX_STRUCTURED_MALFORMED_RETRIES}): ${err.message}`
+          );
+          continue;
+        }
+        throw err;
+      }
       assertValidTranslations(result.translations);
       accumulatedUsage.promptTokens += result.usage.promptTokens;
       accumulatedUsage.completionTokens += result.usage.completionTokens;

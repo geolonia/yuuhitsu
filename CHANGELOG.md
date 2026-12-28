@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+- **[fix] `translations field is missing or not an array` no longer fails the whole file**
+  - `translateBatch` (structured path) now retries only the affected batch, up to 2 times, when the provider throws `StructuredOutputError` (no `tool_use` block, or a tool input without a usable `translations` array). Before, one malformed batch failed the file, so a file with many batches rarely got through.
+  - `ClaudeProvider.translateStructured` accepts `translations` given as a JSON-encoded string of the array and logs a warning when it does.
+  - The error message now carries diagnostics: `stop_reason`, `max_tokens`, `output_tokens`, `input_tokens`, number and total characters of the segments, and the shape (keys, types, sizes) of the tool input. `stop_reason: max_tokens` is called out as truncated output.
+
+### Added
+- `StructuredOutputError` and `StructuredOutputDiagnostics` in `src/provider/interface.ts`
+
 ## [0.3.2] - 2026-05-13
 
 ### Fixed

@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { StructuredOutputError } from "./interface.js";
 import type {
   AIProvider,
   ChatRequest,
   ChatResponse,
   StreamChunk,
+  StructuredOutputDiagnostics,
   StructuredTranslateRequest,
   StructuredTranslateResponse,
 } from "./interface.js";
@@ -19,6 +21,86 @@ function safeDebugPayload(value: unknown): string {
   return raw.length > MAX_DEBUG_LOG_CHARS
     ? raw.slice(0, MAX_DEBUG_LOG_CHARS) + "...[truncated]"
     : raw;
+}
+
+const SHAPE_PREVIEW_CHARS = 40;
+const SHAPE_MAX_KEYS = 8;
+
+/**
+ * Describe the shape of a value (keys, types, sizes) without its content, so
+ * the description is safe to put in an error message. A string gets a short
+ * preview of its start: it tells "JSON-encoded array" apart from prose.
+ */
+export function describeShape(value: unknown, depth = 0): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return `array(len=${value.length})`;
+  if (typeof value === "string") {
+    const preview = JSON.stringify(value.slice(0, SHAPE_PREVIEW_CHARS));
+    return `string(len=${value.length}, starts=${preview})`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (depth > 0) return `object(keys=${entries.length})`;
+    const shown = entries
+      .slice(0, SHAPE_MAX_KEYS)
+      .map(([key, v]) => `${key}: ${describeShape(v, depth + 1)}`);
+    if (entries.length > SHAPE_MAX_KEYS) shown.push("...");
+    return `{${shown.join(", ")}}`;
+  }
+  return typeof value;
+}
+
+function formatDiagnostics(d: StructuredOutputDiagnostics): string {
+  const truncated =
+    d.stopReason === "max_tokens"
+      ? " — output was cut off at max_tokens, so the tool input is incomplete"
+      : "";
+  return (
+    `(stop_reason: ${d.stopReason}, max_tokens: ${d.maxTokens},` +
+    ` output_tokens: ${d.outputTokens}, input_tokens: ${d.inputTokens},` +
+    ` segments: ${d.segments}, segment_chars: ${d.segmentChars},` +
+    ` tool_input: ${d.toolInputShape})${truncated}`
+  );
+}
+
+type TranslationList = Array<{ id: number; text: string }>;
+
+/**
+ * Read the `translations` array from a tool input.
+ *
+ * Besides the shape the schema asks for, accept `translations` given as a
+ * JSON-encoded string of that array (or of an object that holds it): the
+ * content is complete and only the encoding differs. Anything else is
+ * rejected (null). Entry types are checked by the caller.
+ */
+export function normalizeTranslations(
+  input: unknown
+): { translations: TranslationList; recoveredFrom?: string } | null {
+  if (typeof input !== "object" || input === null) return null;
+  const value = (input as { translations?: unknown }).translations;
+  if (Array.isArray(value)) return { translations: value as TranslationList };
+  if (typeof value !== "string") return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(parsed)) {
+    return { translations: parsed as TranslationList, recoveredFrom: "a JSON-encoded string" };
+  }
+  const nested =
+    typeof parsed === "object" && parsed !== null
+      ? (parsed as { translations?: unknown }).translations
+      : undefined;
+  if (Array.isArray(nested)) {
+    return {
+      translations: nested as TranslationList,
+      recoveredFrom: "a JSON-encoded string of an object",
+    };
+  }
+  return null;
 }
 
 const TRANSLATION_TOOL: Anthropic.Tool = {
@@ -127,9 +209,10 @@ export class ClaudeProvider implements AIProvider {
   async translateStructured(
     request: StructuredTranslateRequest
   ): Promise<StructuredTranslateResponse> {
+    const maxTokens = request.maxTokens ?? 16384;
     const response = await this.client.messages.create({
       model: request.model || this.model,
-      max_tokens: request.maxTokens ?? 16384,
+      max_tokens: maxTokens,
       temperature: 0,
       system: request.systemPrompt,
       messages: [
@@ -145,6 +228,16 @@ export class ClaudeProvider implements AIProvider {
     const toolUseBlock = response.content.find(
       (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"
     );
+    const diagnostics: StructuredOutputDiagnostics = {
+      stopReason: response.stop_reason ?? null,
+      maxTokens,
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+      segments: request.segments.length,
+      segmentChars: request.segments.reduce((sum, s) => sum + s.text.length, 0),
+      toolInputShape: toolUseBlock ? describeShape(toolUseBlock.input) : "(no tool_use block)",
+    };
+
     if (!toolUseBlock) {
       if (DEBUG_RAW_STRUCTURED_LOG) {
         console.error(
@@ -153,29 +246,36 @@ export class ClaudeProvider implements AIProvider {
             ` raw response content: ${safeDebugPayload(response.content)}`
         );
       }
-      throw new Error(
+      throw new StructuredOutputError(
         `[yuuhitsu] ClaudeProvider.translateStructured: no tool_use block in response` +
-          ` (stop_reason: ${response.stop_reason})`
+          ` ${formatDiagnostics(diagnostics)}`,
+        diagnostics
       );
     }
 
-    const input = toolUseBlock.input as {
-      translations?: Array<{ id: number; text: string }>;
-    };
-    if (!Array.isArray(input.translations)) {
+    const normalized = normalizeTranslations(toolUseBlock.input);
+    if (!normalized) {
       if (DEBUG_RAW_STRUCTURED_LOG) {
         console.error(
           `[yuuhitsu] ClaudeProvider.translateStructured: translations field is missing or not an array.` +
-            ` raw tool_use input: ${safeDebugPayload(input)}`
+            ` raw tool_use input: ${safeDebugPayload(toolUseBlock.input)}`
         );
       }
-      throw new Error(
-        `[yuuhitsu] ClaudeProvider.translateStructured: translations field is missing or not an array`
+      throw new StructuredOutputError(
+        `[yuuhitsu] ClaudeProvider.translateStructured: translations field is missing or not an array` +
+          ` ${formatDiagnostics(diagnostics)}`,
+        diagnostics
+      );
+    }
+    if (normalized.recoveredFrom) {
+      console.warn(
+        `[yuuhitsu] ClaudeProvider.translateStructured: recovered translations from ${normalized.recoveredFrom}` +
+          ` ${formatDiagnostics(diagnostics)}`
       );
     }
 
     return {
-      translations: input.translations,
+      translations: normalized.translations,
       usage: {
         promptTokens: response.usage.input_tokens,
         completionTokens: response.usage.output_tokens,
