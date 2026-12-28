@@ -598,6 +598,14 @@ async function translateSegmentAsPlainText(
       `[yuuhitsu] translateBatch: plain-text fallback returned no translation ${details}`
     );
   }
+  // A reply that is not one paragraph (e.g. a fenced block) cannot be applied
+  // to the document and would silently leave the segment untranslated.
+  const nodes = (remark().use(remarkGfm).parse(text) as Root).children;
+  if (nodes.length !== 1 || nodes[0].type !== "paragraph") {
+    throw new Error(
+      `[yuuhitsu] translateBatch: plain-text fallback reply is not a single paragraph ${details}`
+    );
+  }
   return { id: segment.id, text };
 }
 

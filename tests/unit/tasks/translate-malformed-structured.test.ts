@@ -208,6 +208,16 @@ describe("translateBatch — malformed structured output", () => {
       expect(existsSync(outputPath)).toBe(false);
     });
 
+    it("should fail when the plain-text answer cannot be applied to the paragraph", async () => {
+      writeFileSync(inputPath, documentWith(2, [1]));
+      const { provider } = createPoisonProvider({
+        chat: async () => chatResponse("```\n訳文\n```"),
+      });
+
+      await expect(translate(provider)).rejects.toThrow(/not a single paragraph/);
+      expect(existsSync(outputPath)).toBe(false);
+    });
+
     it("should pass on an error of the plain-text request", async () => {
       writeFileSync(inputPath, documentWith(2, [1]));
       const { provider } = createPoisonProvider({
