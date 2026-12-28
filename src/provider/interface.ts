@@ -45,6 +45,37 @@ export interface StructuredTranslateResponse {
   };
 }
 
+/** Diagnostics attached to a malformed structured output response. */
+export interface StructuredOutputDiagnostics {
+  /** Provider stop reason (e.g. "tool_use", "max_tokens"), or null if unknown. */
+  stopReason: string | null;
+  /** max_tokens sent with the request. */
+  maxTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Number of segments in the request. */
+  segments: number;
+  /** Total characters of segment text in the request. */
+  segmentChars: number;
+  /** Shape of the tool input (keys, types, sizes) — never the full content. */
+  toolInputShape: string;
+}
+
+/**
+ * The provider answered, but not in the shape the structured output schema
+ * requires (no tool call, or a tool input without a usable `translations`
+ * array). Callers may retry: the same request can succeed on another attempt.
+ */
+export class StructuredOutputError extends Error {
+  public readonly diagnostics: StructuredOutputDiagnostics;
+
+  constructor(message: string, diagnostics: StructuredOutputDiagnostics) {
+    super(message);
+    this.name = "StructuredOutputError";
+    this.diagnostics = diagnostics;
+  }
+}
+
 export interface AIProvider {
   chat(request: ChatRequest): Promise<ChatResponse>;
   chatStream(request: ChatRequest): AsyncIterable<StreamChunk>;
