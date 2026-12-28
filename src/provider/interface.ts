@@ -64,7 +64,8 @@ export interface StructuredOutputDiagnostics {
 /**
  * The provider answered, but not in the shape the structured output schema
  * requires (no tool call, or a tool input without a usable `translations`
- * array). Callers may retry: the same request can succeed on another attempt.
+ * array). At temperature 0 the same request gives the same answer again, so
+ * callers recover with a different request (e.g. fewer segments), not a retry.
  */
 export class StructuredOutputError extends Error {
   public readonly diagnostics: StructuredOutputDiagnostics;
